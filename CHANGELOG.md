@@ -1,3 +1,30 @@
+
+## [0.0.8] - 2026-12-03
+
+### Added
+- Android: Camera UI rebuilt with Jetpack Compose, with logic moved into a ViewModel.
+- Android: Capture and gallery errors now show a message instead of failing silently.
+- iOS: Capture button turns grey while a photo is being taken, and repeated taps are ignored.
+- Exported `CamerapackErrorCodes` constants for the native error codes.
+
+### Fixed
+- Android: Front-camera photos are mirrored exactly once, so the saved image matches the preview.
+- Android: All EXIF orientation values are now handled, and a crash on undecodable images is fixed.
+- iOS: Front-camera photos now match the mirrored preview, keeping the original resolution and file size.
+- iOS: Fixed the camera view not recovering after switching between front and back cameras.
+- iOS: Photos are now captured as JPEG, so the saved `.jpg` is a real JPEG and not HEIC.
+
+### Changed
+- Android: Removed the unused `RECORD_AUDIO` permission request.
+- Android: Replaced the XML layout, DataBinding, AppCompat, Material and ConstraintLayout dependencies with Compose and updated AndroidX libraries.
+- iOS: Camera UI updated to match Android (full-screen preview, ring-style capture button, gallery on the left, flip on the right).
+- Example app migrated from `package:flutter/material.dart` to `package:material_ui`.
+- Updated README.md with full usage examples, error codes, and clearer documentation.
+- Code cleanup and refactoring.
+
+
+---
+
 ## [0.0.7] - 2026-01-19
 ### Added
 

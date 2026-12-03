@@ -1,39 +1,47 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:camerapack/camerapack.dart';
-import 'package:camerapack/camerapack_platform_interface.dart';
 import 'package:camerapack/camerapack_method_channel.dart';
-import 'package:plugin_platform_interface/plugin_platform_interface.dart';
-
-class MockCamerapackPlatform
-    with MockPlatformInterfaceMixin
-    implements CamerapackPlatform {
-
-  @override
-  Future<String?> captureImage({bool isfront = false,String? path}) {
-    // TODO: implement captureImage
-   return Future.value('28');
-  }
-
-  @override
-  Future<String?> pickFromGallery() {
-    // TODO: implement pickFromGallery
-    return Future.value('2828');
-  }
-}
 
 void main() {
-  final CamerapackPlatform initialPlatform = CamerapackPlatform.instance;
+  TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('$MethodChannelCamerapack is the default instance', () {
-    expect(initialPlatform, isInstanceOf<MethodChannelCamerapack>());
+  final platform = MethodChannelCamerapack();
+  const channel = MethodChannel('imageCapture');
+
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
   });
 
-  test('getPlatformVersion', () async {
-    Camerapack camerapackPlugin = Camerapack();
-    MockCamerapackPlatform fakePlatform = MockCamerapackPlatform();
-    CamerapackPlatform.instance = fakePlatform;
+  void mockHandler(Future<Object?>? Function(MethodCall call) handler) {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, handler);
+  }
 
-    expect(await camerapackPlugin.captureImage(), '28');
-    expect(await camerapackPlugin.pickFromGallery(), '28');
+  test('captureImage returns the path', () async {
+    mockHandler((call) async => '/tmp/photo.jpg');
+    expect(await platform.captureImage(), '/tmp/photo.jpg');
+  });
+
+  test('captureImage returns null when the camera is cancelled', () async {
+    mockHandler(
+      (call) async => throw PlatformException(code: 'CAMERA_CANCELED'),
+    );
+    expect(await platform.captureImage(), isNull);
+  });
+
+  test('captureImage rethrows other errors', () async {
+    mockHandler(
+      (call) async =>
+          throw PlatformException(code: 'CAPTURE_FAILED', message: 'x'),
+    );
+    expect(platform.captureImage(), throwsA(isA<PlatformException>()));
+  });
+
+  test('pickFromGallery returns null when cancelled', () async {
+    mockHandler(
+      (call) async => throw PlatformException(code: 'PICKING_CANCELED'),
+    );
+    expect(await platform.pickFromGallery(), isNull);
   });
 }

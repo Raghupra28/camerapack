@@ -1,107 +1,142 @@
 package com.example.camerapack
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
-import android.provider.MediaStore
-import android.util.Log
-import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
-import androidx.lifecycle.LiveData
-import androidx.lifecycle.MutableLiveData
+import androidx.camera.view.LifecycleCameraController
+import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
+data class CameraUiState(
+    val isFrontCamera: Boolean = false,
+    val isFlashOn: Boolean = false,
+    val isCapturing: Boolean = false
+)
+
+sealed interface CameraEvent {
+    data class PhotoReady(val path: String) : CameraEvent
+    data class Error(val message: String) : CameraEvent
+}
 
 class CameraViewModel : ViewModel() {
 
-    private val _photoPath = MutableLiveData<String>()
-    val photoPath: LiveData<String> get() = _photoPath
+    private val _state = MutableStateFlow(CameraUiState())
+    val state: StateFlow<CameraUiState> = _state.asStateFlow()
 
-    fun capturePhoto(imageCapture: ImageCapture?,context: Context,cameraSelector: CameraSelector,customPath: String? = null) {
+    // One-shot events (result / errors)
+    private val _events = Channel<CameraEvent>(Channel.BUFFERED)
+    val events = _events.receiveAsFlow()
 
-        val photoFile = if (customPath != null) {
-            File(customPath)
-        }else {
-            File(
-                context.externalCacheDir,
-                "${System.currentTimeMillis()}.jpg"
-            )
-        }
+    fun setInitialCamera(front: Boolean) {
+        _state.update { it.copy(isFrontCamera = front) }
+    }
 
-        val outputOptions = ImageCapture.OutputFileOptions.Builder(photoFile).build()
+    fun flipCamera() {
+        _state.update { it.copy(isFrontCamera = !it.isFrontCamera, isFlashOn = false) }
+    }
 
+    fun toggleFlash() {
+        _state.update { if (it.isFrontCamera) it else it.copy(isFlashOn = !it.isFlashOn) }
+    }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            imageCapture?.takePicture(
-                outputOptions,
-                Dispatchers.IO.asExecutor(),
-                object : ImageCapture.OnImageSavedCallback {
-                    override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                      //  val isFrontCamera = cameraSelector == CameraSelector.DEFAULT_FRONT_CAMERA
+    fun capturePhoto(
+        controller: LifecycleCameraController,
+        context: Context,
+        customPath: String?
+    ) {
+        if (_state.value.isCapturing) return
+        _state.update { it.copy(isCapturing = true) }
 
-                       // if (isFrontCamera) {
-                                val savedUri = Uri.fromFile(photoFile)
+        val appContext = context.applicationContext
+        val isFront = _state.value.isFrontCamera
+        val photoFile = customPath?.let { File(it) }
+            ?: File(appContext.externalCacheDir ?: appContext.cacheDir, "${System.currentTimeMillis()}.jpg")
 
-                                val bitmap = BitmapFactory.decodeFile(savedUri.path)
+        val options = ImageCapture.OutputFileOptions.Builder(photoFile).build()
 
-                                val exif = ExifInterface(savedUri.path!!)
-                                val rotation = when (exif.getAttributeInt(
-                                    ExifInterface.TAG_ORIENTATION,
-                                    ExifInterface.ORIENTATION_NORMAL
-                                )) {
-                                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                                    else -> 0
-                                }
-
-                                val matrix = Matrix()
-                                matrix.postRotate(rotation.toFloat())
-
-                                // Flip horizontally if front camera
-                                if (cameraSelector == CameraSelector.DEFAULT_FRONT_CAMERA) {
-                                    matrix.postScale(-1f, 1f)
-                                }
-
-                                val rotatedBitmap = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-
-                                FileOutputStream(savedUri.path!!).use { out ->
-                                    rotatedBitmap.compress(Bitmap.CompressFormat.JPEG, 100, out)
-                                }
-
-                            _photoPath.postValue(photoFile.absolutePath)
-
-                            //_photoPath.postValue(getRealPathFromURI(context,savedUri)!!)
-                       // }
-                       // _photoPath.postValue(photoFile.absolutePath)
-                    }
-
-                    override fun onError(exc: ImageCaptureException) {
-                        Log.e("CameraViewModel", "Capture failed: ${exc.message}", exc)
+        controller.takePicture(
+            options,
+            ContextCompat.getMainExecutor(appContext),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                    viewModelScope.launch {
+                        val path = withContext(Dispatchers.IO) {
+                            runCatching { fixImage(photoFile, isFront) }.getOrNull()
+                        }
+                        _state.update { it.copy(isCapturing = false) }
+                        if (path != null) _events.send(CameraEvent.PhotoReady(path))
+                        else _events.send(CameraEvent.Error("Failed to process image"))
                     }
                 }
-            )
-        }
-    }
 
-    fun getRealPathFromURI(context: Context, uri: Uri): String? {
-        val projection = arrayOf(MediaStore.Images.Media.DATA)
-        context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-            val columnIndex = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATA)
-            if (cursor.moveToFirst()) {
-                return cursor.getString(columnIndex)
+                override fun onError(exc: ImageCaptureException) {
+                    _state.update { it.copy(isCapturing = false) }
+                    _events.trySend(CameraEvent.Error("Capture failed: ${exc.message}"))
+                }
             }
-        }
-        return null
+        )
     }
 
+    fun onGalleryPicked(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val path = withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = File.createTempFile(
+                        "gallery_${System.currentTimeMillis()}", ".jpg", context.cacheDir
+                    )
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        file.outputStream().use { input.copyTo(it) }
+                    }
+                    file.absolutePath
+                }.getOrNull()
+            }
+            if (path != null) _events.send(CameraEvent.PhotoReady(path))
+            else _events.send(CameraEvent.Error("Unable to read selected image"))
+        }
+    }
+
+    /** Applies EXIF rotation and mirrors once for the front camera. Returns the file path. */
+    private fun fixImage(file: File, isFront: Boolean): String {
+        val path = file.absolutePath
+        val bitmap = BitmapFactory.decodeFile(path) ?: error("decode failed")
+
+        val orientation = ExifInterface(path).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+        )
+
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+        }
+        if (isFront) matrix.postScale(-1f, 1f) // match mirrored preview
+
+        val fixed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        FileOutputStream(path).use { fixed.compress(Bitmap.CompressFormat.JPEG, 100, it) }
+        bitmap.recycle()
+        fixed.recycle()
+        return path
+    }
 }

@@ -70,7 +70,11 @@ class CamerapackPlugin: FlutterPlugin, MethodCallHandler,ActivityAware,PluginReg
         //Log.d("MyFlutterActivity", "Got result: $result")
         pendingResult?.success(result)
       }else{
-        pendingResult?.error("ACTIVITY_FAILED", "Activity canceled or failed", null)
+        pendingResult?.error(
+          "CAMERA_CANCELED",
+          "Camera was cancelled",
+          null
+        )
       }
       pendingResult = null
       return true
@@ -85,7 +89,11 @@ class CamerapackPlugin: FlutterPlugin, MethodCallHandler,ActivityAware,PluginReg
           pendingResult?.error("FILE_PATH_ERROR", "Unable to get image path from URI", null)
         }
       }else{
-        pendingResult?.error("IMAGE_PICKING_FAILED", "Failed to pick image from gallery", null)
+        pendingResult?.error(
+          "PICKING_CANCELED",
+          "Gallery selection was cancelled",
+          null
+        )
       }
       pendingResult = null
       return true

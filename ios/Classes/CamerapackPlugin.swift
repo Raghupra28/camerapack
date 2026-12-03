@@ -1,86 +1,180 @@
+
 import Flutter
 import UIKit
 import Photos
-import AVFoundation
 
-public class CamerapackPlugin: NSObject, FlutterPlugin, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+public class CamerapackPlugin: NSObject,
+        FlutterPlugin,
+        UIImagePickerControllerDelegate,
+        UINavigationControllerDelegate {
 
-    private var controller: FlutterViewController?
-    private var pendingResult: FlutterResult?
+    private weak var controller: FlutterViewController?
+    private var activeResult: FlutterResult?
 
-    // MARK: - Plugin Registration
     public static func register(with registrar: FlutterPluginRegistrar) {
-        let channel = FlutterMethodChannel(name: "imageCapture", binaryMessenger: registrar.messenger())
+        let channel = FlutterMethodChannel(
+            name: "imageCapture",
+            binaryMessenger: registrar.messenger()
+        )
+
         let instance = CamerapackPlugin()
-        instance.controller = UIApplication.shared.delegate?.window??.rootViewController as? FlutterViewController
+        instance.controller = registrar.viewController() as? FlutterViewController
+
         registrar.addMethodCallDelegate(instance, channel: channel)
     }
 
-    // MARK: - Method Call Handling
-    public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
-        switch call.method {
-        case "onCameraClick":
-            guard let args = call.arguments as? [String: Any],
-                  let positionString = args["cameraPosition"] as? String else {
-                result(FlutterError(code: "INVALID_ARGUMENTS", message: "Missing cameraPosition", details: nil))
+    public func handle(
+        _ call: FlutterMethodCall,
+        result: @escaping FlutterResult
+    ) {
+        DispatchQueue.main.async {
+            guard self.activeResult == nil else {
+                result(FlutterError(
+                    code: "ALREADY_ACTIVE",
+                    message: "Another image operation is in progress",
+                    details: nil
+                ))
                 return
             }
 
-            let cameraVC = CameraViewController()
-            cameraVC.modalPresentationStyle = .fullScreen
-            cameraVC.cameraPosition = (positionString == "front") ? .front : .back
-
-            if let path = args["path"] as? String {
-                cameraVC.preloadedPath = path
+            guard let controller = self.controller else {
+                result(FlutterError(
+                    code: "VIEW_CONTROLLER_UNAVAILABLE",
+                    message: "Flutter view controller is unavailable",
+                    details: nil
+                ))
+                return
             }
 
-            cameraVC.onImageCaptured = { imagePath in
-                DispatchQueue.main.async {
-                    result(imagePath)
+            switch call.method {
+
+            case "onCameraClick":
+
+                guard let args = call.arguments as? [String: Any],
+                      let position = args["cameraPosition"] as? String else {
+                    result(FlutterError(
+                        code: "INVALID_ARGUMENTS",
+                        message: "Missing cameraPosition",
+                        details: nil
+                    ))
+                    return
                 }
+
+                guard position == "front" || position == "back" else {
+                    result(FlutterError(
+                        code: "INVALID_POSITION",
+                        message: "cameraPosition must be front or back",
+                        details: nil
+                    ))
+                    return
+                }
+
+                let cameraVC = CameraViewController()
+                cameraVC.modalPresentationStyle = .fullScreen
+                cameraVC.cameraPosition =
+                        position == "front" ? .front : .back
+
+                cameraVC.preloadedPath = args["path"] as? String
+
+                self.activeResult = result
+
+                cameraVC.onImageCaptured = { [weak self] path in
+                    self?.complete(with: path)
+                }
+
+                cameraVC.onCameraCancelled = { [weak self] in
+                    self?.complete(with: FlutterError(
+                        code: "CAMERA_CANCELED",
+                        message: "Camera operation was canceled",
+                        details: nil
+                    ))
+                }
+
+                cameraVC.onCaptureError = { [weak self] message in
+                    self?.complete(with: FlutterError(
+                        code: "CAPTURE_FAILED",
+                        message: message,
+                        details: nil
+                    ))
+                }
+
+                controller.present(cameraVC, animated: true)
+
+            case "onGalleryClick":
+
+                self.activeResult = result
+
+                let picker = UIImagePickerController()
+                picker.sourceType = .photoLibrary
+                picker.allowsEditing = false
+                picker.delegate = self
+
+                controller.present(picker, animated: true)
+
+            default:
+                result(FlutterMethodNotImplemented)
             }
-
-            controller?.present(cameraVC, animated: true, completion: nil)
-
-        case "onGalleryClick":
-            DispatchQueue.main.async {
-                let imagePicker = UIImagePickerController()
-                imagePicker.sourceType = .photoLibrary
-                imagePicker.allowsEditing = false
-                imagePicker.delegate = self
-
-                self.pendingResult = result
-                self.controller?.present(imagePicker, animated: true, completion: nil)
-            }
-
-        default:
-            result(FlutterMethodNotImplemented)
         }
     }
 
-    // MARK: - UIImagePickerControllerDelegate
-    public func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-        defer { 
-            picker.dismiss(animated: true, completion: nil)
-            pendingResult = nil
-        }
-
-        if let selectedImageURL = info[.imageURL] as? URL {
-            DispatchQueue.main.async {
-                self.pendingResult?(selectedImageURL.path)
-            }
-        } else {
-            DispatchQueue.main.async {
-                self.pendingResult?(FlutterError(code: "PICKING_FAILED", message: "Failed to pick image", details: nil))
-            }
-        }
-    }
-
-    public func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+    private func complete(with value: Any?) {
         DispatchQueue.main.async {
-            self.pendingResult?(FlutterError(code: "PICKING_CANCELED", message: "Image picking was canceled", details: nil))
+            guard let result = self.activeResult else { return }
+
+            self.activeResult = nil
+            result(value)
         }
-        picker.dismiss(animated: true, completion: nil)
-        pendingResult = nil
+    }
+
+    // MARK: - Gallery Delegate
+
+    public func imagePickerController(
+        _ picker: UIImagePickerController,
+        didFinishPickingMediaWithInfo info:
+        [UIImagePickerController.InfoKey: Any]
+    ) {
+        guard let image = info[.originalImage] as? UIImage,
+              let data = image.jpegData(compressionQuality: 0.95) else {
+            picker.dismiss(animated: true) {
+                self.complete(with: FlutterError(
+                    code: "PICKING_FAILED",
+                    message: "Unable to read selected image",
+                    details: nil
+                ))
+            }
+            return
+        }
+
+        let filename = UUID().uuidString + ".jpg"
+        let fileURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent(filename)
+
+        do {
+            try data.write(to: fileURL, options: .atomic)
+
+            picker.dismiss(animated: true) {
+                self.complete(with: fileURL.path)
+            }
+        } catch {
+            picker.dismiss(animated: true) {
+                self.complete(with: FlutterError(
+                    code: "FILE_SAVE_FAILED",
+                    message: error.localizedDescription,
+                    details: nil
+                ))
+            }
+        }
+    }
+
+    public func imagePickerControllerDidCancel(
+        _ picker: UIImagePickerController
+    ) {
+        picker.dismiss(animated: true) {
+            self.complete(with: FlutterError(
+                code: "PICKING_CANCELED",
+                message: "Image selection was canceled",
+                details: nil
+            ))
+        }
     }
 }
