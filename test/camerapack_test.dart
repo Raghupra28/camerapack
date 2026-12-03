@@ -1,4 +1,3 @@
-
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:camerapack/camerapack_method_channel.dart';
@@ -26,21 +25,21 @@ void main() {
 
   test('captureImage returns null when the camera is cancelled', () async {
     mockHandler(
-          (call) async => throw PlatformException(code: 'CAMERA_CANCELED'),
+      (call) async => throw PlatformException(code: 'CAMERA_CANCELED'),
     );
     expect(await platform.captureImage(), isNull);
   });
 
   test('captureImage rethrows other errors', () async {
     mockHandler(
-          (call) async => throw PlatformException(code: 'CAPTURE_FAILED'),
+      (call) async => throw PlatformException(code: 'CAPTURE_FAILED'),
     );
     expect(platform.captureImage(), throwsA(isA<PlatformException>()));
   });
 
   test('pickFromGallery returns null when cancelled', () async {
     mockHandler(
-          (call) async => throw PlatformException(code: 'PICKING_CANCELED'),
+      (call) async => throw PlatformException(code: 'PICKING_CANCELED'),
     );
     expect(await platform.pickFromGallery(), isNull);
   });
