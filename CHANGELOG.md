@@ -1,4 +1,11 @@
 
+## [0.0.9] - 2026-12-16
+
+### Added
+- Added OSI-approved Apache License 2.0 (`LICENSE`).
+
+---
+
 ## [0.0.8] - 2026-12-03
 
 ### Added
